@@ -26,7 +26,8 @@ from .dwpose_core import (
 # Pose data processing and conversion
 from .pose_processing import (
     pose_keypoint_to_dwpose_format,
-    dwpose_format_to_pose_keypoint
+    dwpose_format_to_pose_keypoint,
+    select_person_by_mask
 )
 
 # Rendering functionality
@@ -55,6 +56,7 @@ __all__ = [
     # Data processing
     "pose_keypoint_to_dwpose_format",
     "dwpose_format_to_pose_keypoint",
+    "select_person_by_mask",
     
     # Rendering
     "draw_dwpose_render",

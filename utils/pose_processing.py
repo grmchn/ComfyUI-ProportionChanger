@@ -188,3 +188,21 @@ def dwpose_format_to_pose_keypoint(candidate, faces, hands, canvas_width, canvas
     }
     
     return frame_data
+
+def select_person_by_mask(people, mask_frame, canvas_width, canvas_height):
+    """Return the index of the person with the most body keypoints inside mask_frame (H, W), or None if nobody overlaps."""
+    mask_h, mask_w = mask_frame.shape
+    best_idx, best_hits = None, 0
+    for idx, person in enumerate(people):
+        kps = person.get("pose_keypoints_2d", [])
+        hits = 0
+        for i in range(0, len(kps) - 2, 3):
+            if kps[i + 2] <= 0:
+                continue
+            mx = int(kps[i] / canvas_width * mask_w)
+            my = int(kps[i + 1] / canvas_height * mask_h)
+            if 0 <= mx < mask_w and 0 <= my < mask_h and mask_frame[my, mx] > 0.5:
+                hits += 1
+        if hits > best_hits:
+            best_idx, best_hits = idx, hits
+    return best_idx

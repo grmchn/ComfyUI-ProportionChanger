@@ -3,12 +3,15 @@ ProportionChanger Reference node
 Contains the complex proportion changing algorithm for pose transformation
 """
 
+import copy
+
 import numpy as np
 
 # Import utilities from our utils package
 from ..utils import (
     pose_keypoint_to_dwpose_format,
     dwpose_format_to_pose_keypoint,
+    select_person_by_mask,
     log,
 )
 
@@ -24,6 +27,7 @@ class ProportionChangerReference:
             },
             "optional": {
                 "reference_pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "Reference pose keypoint"}),
+                "mask": ("MASK", {"tooltip": "Character mask per frame (e.g. SAM3 Track to Mask). Only the person whose keypoints fall inside it is changed and stays at its own position; others pass through. Without a mask, the first person is changed and moved to the reference position."}),
             },
         }
 
@@ -32,7 +36,7 @@ class ProportionChangerReference:
     FUNCTION = "process"
     CATEGORY = "ProportionChanger"
 
-    def process(self, pose_keypoint, auto_resize_reference=True, reference_pose_keypoint=None):
+    def process(self, pose_keypoint, auto_resize_reference=True, reference_pose_keypoint=None, mask=None):
         """
         Process POSE_KEYPOINT data using proportion changing algorithms
         Supports batch processing for multiple frames
@@ -72,22 +76,34 @@ class ProportionChangerReference:
             # Convert reference using its own canvas dimensions
             ref_data = pose_keypoint_to_dwpose_format(reference_pose_keypoint, ref_canvas_width, ref_canvas_height)
         
-        # Convert all frames to the internal pose format for batch processing
+        masks = mask.reshape(-1, mask.shape[-2], mask.shape[-1]).cpu().numpy() if mask is not None else None
+
+        # Pick the person to change in each frame and convert it to the internal pose format
+        targets = []
         batch_pose_data = []
-        for frame in pose_keypoint:
-            single_frame_data = [frame]
-            pose_data = pose_keypoint_to_dwpose_format(single_frame_data, canvas_width, canvas_height)
-            batch_pose_data.append(pose_data)
-        
+        for i, frame in enumerate(pose_keypoint):
+            people = frame.get('people', [])
+            if masks is None:
+                person_idx = 0 if people else None
+            else:
+                person_idx = select_person_by_mask(people, masks[min(i, len(masks) - 1)], canvas_width, canvas_height)
+            if person_idx is None:
+                continue
+            targets.append((i, person_idx))
+            batch_pose_data.append(pose_keypoint_to_dwpose_format([{"people": [people[person_idx]]}], canvas_width, canvas_height))
+
+        # With a mask, keep each character at its own neck position instead of moving it onto the reference
+        anchor_neck = batch_pose_data[0]['bodies']['candidate'][1].copy() if masks is not None and batch_pose_data else None
+
         # Apply WanVideo-style batch proportion changes with unified ratios
         processed_batch = self.apply_batch_proportion_changes(
-            batch_pose_data, ref_data, 
-            canvas_width, canvas_height, ref_canvas_width, ref_canvas_height
+            batch_pose_data, ref_data,
+            canvas_width, canvas_height, ref_canvas_width, ref_canvas_height, anchor_neck
         )
-        
-        # Convert back to POSE_KEYPOINT format
-        result_frames = []
-        for processed_pose in processed_batch:
+
+        # Write the changed person back; other people and frames pass through unchanged
+        result_frames = copy.deepcopy(pose_keypoint)
+        for (i, person_idx), processed_pose in zip(targets, processed_batch):
             result_keypoint = dwpose_format_to_pose_keypoint(
                 processed_pose['bodies']['candidate'],
                 processed_pose['faces'],
@@ -95,24 +111,12 @@ class ProportionChangerReference:
                 canvas_width,
                 canvas_height
             )
-            
-            # Add the processed frame to results
-            if result_keypoint and isinstance(result_keypoint, dict):
-                result_frames.append(result_keypoint)
-            else:
-                # Fallback empty frame
-                empty_person = {
-                    "pose_keypoints_2d": [0.0] * 75,
-                    "face_keypoints_2d": [0.0] * 210,
-                    "hand_left_keypoints_2d": [0.0] * 63,
-                    "hand_right_keypoints_2d": [0.0] * 63
-                }
-                result_frames.append({"people": [empty_person], "canvas_width": canvas_width, "canvas_height": canvas_height})
+            result_frames[i]['people'][person_idx] = result_keypoint['people'][0]
         
         return (result_frames,)
     
     def apply_batch_proportion_changes(self, batch_pose_data, ref_data,
-                                     canvas_width, canvas_height, ref_canvas_width, ref_canvas_height):
+                                     canvas_width, canvas_height, ref_canvas_width, ref_canvas_height, anchor_neck=None):
         """
         COMPLETE WanVideo pose_extract port (lines 203-700)
         Direct 1:1 implementation of WanVideo logic with all corrections and noise reduction
@@ -571,7 +575,7 @@ class ProportionChangerReference:
         
         # IMPORTANT: Final position offset for first frame
         candidate = results_vis[0]['bodies']['candidate']
-        offset = ref_candidate[1] - candidate[1]
+        offset = (ref_candidate[1] if anchor_neck is None else anchor_neck) - candidate[1]
         results_vis[0]['bodies']['candidate'] += offset[np.newaxis, :]
         results_vis[0]['faces'] += offset[np.newaxis, np.newaxis, :]
         results_vis[0]['hands'] += offset[np.newaxis, np.newaxis, :]

@@ -9,6 +9,8 @@ import json
 import copy
 import math
 
+from ..utils import select_person_by_mask
+
 
 class ProportionChangerParams:
     """
@@ -56,6 +58,8 @@ class ProportionChangerParams:
                 "rotate_angle": ("FLOAT", {"default": 0.0, "min": -360.0, "max": 360.0, "step": 0.1}),
                 "translate_x": ("FLOAT", {"default": 0.0, "min": -10000.0, "max": 10000.0, "step": 0.1}),
                 "translate_y": ("FLOAT", {"default": 0.0, "min": -10000.0, "max": 10000.0, "step": 0.1}),
+
+                "mask": ("MASK", {"tooltip": "Character mask per frame (e.g. SAM3 Track to Mask). Only the person whose keypoints fall inside it is adjusted; others pass through. Without a mask, every person is adjusted."}),
             }
         }
     
@@ -84,7 +88,7 @@ class ProportionChangerParams:
                             upper_arm_scale=1.0, lower_arm_scale=1.0, leg_scale=1.0,
                             thigh_scale=1.0, lower_leg_scale=1.0, feet_scale=1.0,
                             hands_scale=1.0, overall_scale=1.0,
-                            rotate_angle=0.0, translate_x=0.0, translate_y=0.0):
+                            rotate_angle=0.0, translate_x=0.0, translate_y=0.0, mask=None):
         """
         pose_keypointデータを各種パラメータで調整
         
@@ -184,16 +188,23 @@ class ProportionChangerParams:
             return (copy.deepcopy(pose_keypoint),)
             
         
+        masks = mask.reshape(-1, mask.shape[-2], mask.shape[-1]).cpu().numpy() if mask is not None else None
+
         # Process each frame data
-        for frame_data in adjusted_pose:
+        for i, frame_data in enumerate(adjusted_pose):
             if not isinstance(frame_data, dict) or "people" not in frame_data:
                 continue
                 
             canvas_width = frame_data.get("canvas_width", 512)
             canvas_height = frame_data.get("canvas_height", 768)
+
+            people = frame_data["people"]
+            if masks is not None:
+                person_idx = select_person_by_mask(people, masks[min(i, len(masks) - 1)], canvas_width, canvas_height)
+                people = [] if person_idx is None else [people[person_idx]]
             
             # Adjust pose data for each person
-            for person in frame_data["people"]:
+            for person in people:
                 self._adjust_person_pose(person, canvas_width, canvas_height, **params)
         
         
