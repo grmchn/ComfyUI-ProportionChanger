@@ -129,12 +129,8 @@ class ProportionChangerInterpolator:
             'canvas_height': frame_a.get('canvas_height', 768)
         }
         
-        # Interpolate each person
-        max_people = max(len(frame_a.get('people', [])), len(frame_b.get('people', [])))
-        
-        for person_idx in range(max_people):
-            person_a = frame_a.get('people', [{}])[min(person_idx, len(frame_a.get('people', [])) - 1)] if frame_a.get('people') else {}
-            person_b = frame_b.get('people', [{}])[min(person_idx, len(frame_b.get('people', [])) - 1)] if frame_b.get('people') else {}
+        # Interpolate each person paired with the same character in the other frame
+        for person_a, person_b in self._pair_people(frame_a.get('people', []), frame_b.get('people', [])):
             
             interpolated_person = {}
             
@@ -149,6 +145,35 @@ class ProportionChangerInterpolator:
         
         return result_frame
     
+    @staticmethod
+    def _body_centre(person: Dict) -> Optional[np.ndarray]:
+        kps = np.asarray(person.get('pose_keypoints_2d', []), dtype=np.float64)
+        kps = kps[:len(kps) // 3 * 3].reshape(-1, 3)
+        valid = kps[kps[:, 2] > 0]
+        return valid[:, :2].mean(axis=0) if len(valid) else None
+
+    def _pair_people(self, people_a: List[Dict], people_b: List[Dict]) -> List[tuple]:
+        """
+        Pair each person in people_a with the nearest person in people_b by body centre, since detectors do not keep
+        people in a stable order. Unpaired people are paired with themselves so they hold still.
+        """
+        centres_a = [self._body_centre(p) for p in people_a]
+        centres_b = [self._body_centre(p) for p in people_b]
+        distances = sorted(
+            (float(np.linalg.norm(ca - cb)), i, j)
+            for i, ca in enumerate(centres_a) if ca is not None
+            for j, cb in enumerate(centres_b) if cb is not None
+        )
+        match = {}
+        used_b = set()
+        for _, i, j in distances:
+            if i not in match and j not in used_b:
+                match[i] = j
+                used_b.add(j)
+        pairs = [(pa, people_b[match[i]] if i in match else pa) for i, pa in enumerate(people_a)]
+        pairs += [(pb, pb) for j, pb in enumerate(people_b) if j not in used_b]
+        return pairs
+
     def _interpolate_keypoint_array(self, kps_a: List[float], kps_b: List[float], t: float) -> List[float]:
         """
         Interpolate keypoint arrays with proper confidence handling
@@ -198,11 +223,7 @@ class ProportionChangerInterpolator:
             'canvas_height': frame_a.get('canvas_height', 768)
         }
         
-        max_people = max(len(frame_a.get('people', [])), len(frame_b.get('people', [])))
-        
-        for person_idx in range(max_people):
-            person_a = frame_a.get('people', [{}])[min(person_idx, len(frame_a.get('people', [])) - 1)] if frame_a.get('people') else {}
-            person_b = frame_b.get('people', [{}])[min(person_idx, len(frame_b.get('people', [])) - 1)] if frame_b.get('people') else {}
+        for person_a, person_b in self._pair_people(frame_a.get('people', []), frame_b.get('people', [])):
             
             interpolated_person = {}
             
@@ -268,12 +289,10 @@ class ProportionChangerInterpolator:
             'canvas_height': current_frame.get('canvas_height', 768)
         }
         
-        max_people = max(len(current_frame.get('people', [])), len(next_frame.get('people', [])))
+        prev_of = {id(person_curr): person_prev for person_curr, person_prev in self._pair_people(current_frame.get('people', []), prev_frame.get('people', []))}
         
-        for person_idx in range(max_people):
-            person_prev = prev_frame.get('people', [{}])[min(person_idx, len(prev_frame.get('people', [])) - 1)] if prev_frame.get('people') else {}
-            person_curr = current_frame.get('people', [{}])[min(person_idx, len(current_frame.get('people', [])) - 1)] if current_frame.get('people') else {}
-            person_next = next_frame.get('people', [{}])[min(person_idx, len(next_frame.get('people', [])) - 1)] if next_frame.get('people') else {}
+        for person_curr, person_next in self._pair_people(current_frame.get('people', []), next_frame.get('people', [])):
+            person_prev = prev_of.get(id(person_curr), person_curr)
             
             interpolated_person = {}
             
