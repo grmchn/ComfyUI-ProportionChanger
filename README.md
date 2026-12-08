@@ -67,6 +67,13 @@ Please refer to example_workflows.
 - Use the resulting `DWPOSES` with SCAIL-Pose workflows
 - Example workflow: `example_workflows/proportion_changer_SCAIL_pose.json`
 
+### Multiple Characters
+- **ProportionChanger Pose Detector** and **Mascot Pose Detector** output every detected character
+- Track the characters with ComfyUI's **Run SAM3 Video Track**, then get one mask per character with **SAM3 Track to Mask** (`object_indices` = `0`, `1`, ...)
+- Connect each mask to the `mask` input of **ProportionChanger Reference** / **ProportionChanger Params**, one node per character with its own settings, chained in series
+- **ProportionChanger Interpolator** pairs people across frames by position, so detection order changes do not mix characters
+- With a mask, only the person inside the mask is changed and keeps its own position; other people pass through unchanged
+
 ## Troubleshooting
 
 ### Common Issues

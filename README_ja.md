@@ -68,6 +68,13 @@ example_workflowsを参照してください。
 - サンプルワークフロー: `example_workflows/proportion_changer_SCAIL_pose.json`
 
 
+### 複数キャラ
+- **ProportionChanger Pose Detector** と **Mascot Pose Detector** は検出した全キャラを出力します
+- ComfyUI標準の **Run SAM3 Video Track** でキャラを追跡し、**SAM3 Track to Mask**（`object_indices` に `0`, `1`, ...）でキャラごとのマスクを作成
+- 各マスクを **ProportionChanger Reference** / **ProportionChanger Params** の `mask` 入力に接続し、キャラごとに設定を変えたノードを直列につなぐ
+- **ProportionChanger Interpolator** はフレーム間で位置の近い人同士を対応付けるため、検出順が入れ替わってもキャラが混ざりません
+- マスク指定時はマスク内のキャラだけが変換され、元の位置を維持します。他のキャラはそのまま通過します
+
 ## トラブルシューティング
 
 ### よくある問題
