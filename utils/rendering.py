@@ -161,7 +161,8 @@ def draw_dwpose_body_and_foot(canvas, body_keypoints, W, H, pose_marker_size, sh
         # Return black screen for failed pose detection
         return canvas
     
-    # Draw limb connections (bones)
+    # Draw limb connections (bones) on their own layer so dimming them does not darken people drawn earlier
+    bones = np.zeros_like(canvas)
     bones_drawn = 0
     for i, limb in enumerate(limbSeq):
         if len(keypoints) >= max(limb[0], limb[1]):
@@ -194,12 +195,12 @@ def draw_dwpose_body_and_foot(canvas, body_keypoints, W, H, pose_marker_size, sh
                                                    (int(length / 2), stick_width), 
                                                    int(angle), 0, 360, 1)
                         color_idx = min(i, len(colors) - 1)
-                        cv2.fillConvexPoly(canvas, polygon, colors[color_idx])
+                        cv2.fillConvexPoly(bones, polygon, colors[color_idx])
                         bones_drawn += 1
     
     # Apply transparency to bones only if bones were drawn
     if bones_drawn > 0:
-        canvas = (canvas * 0.6).astype(np.uint8)
+        canvas = np.where(bones.any(axis=-1, keepdims=True), (bones * 0.6).astype(np.uint8), canvas)
     
     # Draw keypoint markers
     if pose_marker_size > 0:
