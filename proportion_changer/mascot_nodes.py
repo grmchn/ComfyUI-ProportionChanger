@@ -311,18 +311,16 @@ def infer_bbox_raw(
     return out
 
 
-def infer_bbox_dict(
+def infer_bbox_dicts(
     session,
     img_rgb: np.ndarray,
     score_threshold: float,
     params: dict[str, Any],
     classes_map: dict[str, str],
-) -> dict[str, list[float] | None]:
+) -> list[dict[str, list[float] | None]]:
+    """One part-bbox dict per detected character, highest-scoring first."""
     boxes = _run_bbox(session, img_rgb, params, score_threshold)
     img_h, img_w = img_rgb.shape[:2]
-    out: dict[str, list[float] | None] = {name: None for name in BBOX_KEYS}
-    if len(boxes) == 0:
-        return out
 
     labelled_boxes = []
     for x1, y1, x2, y2, score, class_id_raw in boxes:
@@ -335,35 +333,10 @@ def infer_bbox_dict(
                     "label": class_name,
                 }
             )
-    if not labelled_boxes:
-        return out
 
     roi_candidates = [box for box in labelled_boxes if box["label"] == "full"]
     if not roi_candidates:
         roi_candidates = [box for box in labelled_boxes if box["label"] == "body"]
-    if not roi_candidates:
-        return out
-
-    roi = max(roi_candidates, key=lambda box: box["score"])
-    roi_x1, roi_y1, roi_x2, roi_y2 = roi["xyxy"]
-    roi_w = max(1.0, roi_x2 - roi_x1)
-    roi_h = max(1.0, roi_y2 - roi_y1)
-    # Body boxes do not always enclose hands and feet; expand fallback ROIs.
-    margin_x = roi_w * (0.35 if roi["label"] == "body" else 0.05)
-    margin_y = roi_h * (0.35 if roi["label"] == "body" else 0.05)
-    gate = (
-        max(0.0, roi_x1 - margin_x),
-        max(0.0, roi_y1 - margin_y),
-        min(float(img_w), roi_x2 + margin_x),
-        min(float(img_h), roi_y2 + margin_y),
-    )
-
-    def inside_gate(box: dict[str, Any]) -> bool:
-        x1, y1, x2, y2 = box["xyxy"]
-        cx = (x1 + x2) / 2.0
-        cy = (y1 + y2) / 2.0
-        gx1, gy1, gx2, gy2 = gate
-        return gx1 <= cx <= gx2 and gy1 <= cy <= gy2
 
     def to_yxyx_1000(box: dict[str, Any]) -> list[float]:
         x1, y1, x2, y2 = box["xyxy"]
@@ -374,15 +347,43 @@ def infer_bbox_dict(
             float(x2) / img_w * 1000.0,
         ]
 
-    out[roi["label"]] = to_yxyx_1000(roi)
-    for class_name in BBOX_KEYS:
-        if class_name == roi["label"]:
+    def containment(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+        inter = max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+        smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+        return inter / smaller if smaller > 0.0 else 0.0
+
+    roi_candidates.sort(key=lambda box: box["score"], reverse=True)
+    results = []
+    for i, roi in enumerate(roi_candidates):
+        # The model often adds nested partial boxes (e.g. upper body) for the same character; NMS IoU does not remove them
+        if any(containment(roi["xyxy"], prev["xyxy"]) > 0.6 for prev in roi_candidates[:i]):
             continue
-        candidates = [box for box in labelled_boxes if box["label"] == class_name and inside_gate(box)]
-        if not candidates:
-            continue
-        out[class_name] = to_yxyx_1000(max(candidates, key=lambda box: box["score"]))
-    return out
+        roi_x1, roi_y1, roi_x2, roi_y2 = roi["xyxy"]
+        roi_w = max(1.0, roi_x2 - roi_x1)
+        roi_h = max(1.0, roi_y2 - roi_y1)
+        # Body boxes do not always enclose hands and feet; expand fallback ROIs.
+        margin_x = roi_w * (0.35 if roi["label"] == "body" else 0.05)
+        margin_y = roi_h * (0.35 if roi["label"] == "body" else 0.05)
+        gx1 = max(0.0, roi_x1 - margin_x)
+        gy1 = max(0.0, roi_y1 - margin_y)
+        gx2 = min(float(img_w), roi_x2 + margin_x)
+        gy2 = min(float(img_h), roi_y2 + margin_y)
+
+        out: dict[str, list[float] | None] = {name: None for name in BBOX_KEYS}
+        out[roi["label"]] = to_yxyx_1000(roi)
+        for class_name in BBOX_KEYS:
+            if class_name == roi["label"]:
+                continue
+            candidates = [
+                box for box in labelled_boxes
+                if box["label"] == class_name
+                and gx1 <= (box["xyxy"][0] + box["xyxy"][2]) / 2.0 <= gx2
+                and gy1 <= (box["xyxy"][1] + box["xyxy"][3]) / 2.0 <= gy2
+            ]
+            if candidates:
+                out[class_name] = to_yxyx_1000(max(candidates, key=lambda box: box["score"]))
+        results.append(out)
+    return results
 
 
 def bbox_yxyx_1000_to_xyxy_pixel(
@@ -857,15 +858,14 @@ class MascotDWPoseDetector:
         for img_t in image:
             img_np = np.clip(img_t.cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
             img_h, img_w = img_np.shape[:2]
-            bbox_dict = infer_bbox_dict(
+            people = []
+            for bbox_dict in infer_bbox_dicts(
                 mascot_pose_model["bbox_session"],
                 img_np,
                 threshold,
                 mascot_pose_model["bbox_decode"],
                 mascot_pose_model["bbox_classes"],
-            )
-            person = None
-            if bbox_dict.get("full") is not None or bbox_dict.get("body") is not None:
+            ):
                 kp_25_pixel = infer_keypoints_pixel(
                     mascot_pose_model["kp_session"],
                     img_np,
@@ -873,19 +873,21 @@ class MascotDWPoseDetector:
                     mascot_pose_model["kp_meta"],
                     mascot_pose_model["variant"],
                 )
-                person = build_person_dict(
-                    stage1_bbox=bbox_dict,
-                    kp_25_pixel=kp_25_pixel,
-                    canvas_width=int(width),
-                    canvas_height=int(height),
-                    img_width=img_w,
-                    img_height=img_h,
+                people.append(
+                    build_person_dict(
+                        stage1_bbox=bbox_dict,
+                        kp_25_pixel=kp_25_pixel,
+                        canvas_width=int(width),
+                        canvas_height=int(height),
+                        img_width=img_w,
+                        img_height=img_h,
+                    )
                 )
 
             out_frames.append(
                 {
                     "version": "1.0",
-                    "people": [person] if person else [],
+                    "people": people,
                     "canvas_width": int(width),
                     "canvas_height": int(height),
                 }
@@ -991,7 +993,7 @@ class ConvertToSCAILPose:
 
         for frame in keypoints or []:
             people = frame.get("people", []) if isinstance(frame, dict) else []
-            people = people[:1] if isinstance(people, list) else []
+            people = people if isinstance(people, list) else []
 
             bodies = []
             body_scores = []
