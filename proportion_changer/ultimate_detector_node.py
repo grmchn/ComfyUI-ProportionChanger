@@ -92,6 +92,12 @@ class ProportionChangerReference:
             targets.append((i, person_idx))
             batch_pose_data.append(pose_keypoint_to_dwpose_format([{"people": [people[person_idx]]}], canvas_width, canvas_height))
 
+        # Ratios come from the first batch frame; if its torso is incomplete (e.g. a character entering the frame), start from the most frontal one
+        torso_sizes = [self._torso_size(pose['bodies']['candidate']) for pose in batch_pose_data]
+        first = 0 if not torso_sizes or torso_sizes[0] > 0 else int(np.argmax(torso_sizes))
+        order = [first] + [n for n in range(len(batch_pose_data)) if n != first]
+        batch_pose_data = [batch_pose_data[n] for n in order]
+
         # With a mask, keep each character at its own neck position instead of moving it onto the reference
         anchor_neck = batch_pose_data[0]['bodies']['candidate'][1].copy() if masks is not None and batch_pose_data else None
 
@@ -100,6 +106,7 @@ class ProportionChangerReference:
             batch_pose_data, ref_data,
             canvas_width, canvas_height, ref_canvas_width, ref_canvas_height, anchor_neck
         )
+        targets = [targets[n] for n in order]
 
         # Write the changed person back; other people and frames pass through unchanged
         result_frames = copy.deepcopy(pose_keypoint)
@@ -115,6 +122,15 @@ class ProportionChangerReference:
         
         return (result_frames,)
     
+    @staticmethod
+    def _torso_size(candidate):
+        """Shoulder width times neck-to-hip length, or 0 when neck, shoulders or hips are missing."""
+        if len(candidate) < 12 or not (candidate[[1, 2, 5, 8, 11], 2] > 0).all():
+            return 0.0
+        shoulder = np.linalg.norm(candidate[2, :2] - candidate[5, :2])
+        torso = np.linalg.norm(candidate[1, :2] - (candidate[8, :2] + candidate[11, :2]) / 2)
+        return float(shoulder * torso)
+
     def apply_batch_proportion_changes(self, batch_pose_data, ref_data,
                                      canvas_width, canvas_height, ref_canvas_width, ref_canvas_height, anchor_neck=None):
         """
