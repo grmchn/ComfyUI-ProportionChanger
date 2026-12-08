@@ -4,6 +4,7 @@ Contains the main pose detector nodes for pose estimation
 """
 
 import os
+import numpy as np
 import torch
 import comfy.model_management as mm
 from comfy.utils import ProgressBar
@@ -15,6 +16,11 @@ from ..utils import (
     dwpose_format_to_pose_keypoint
 )
 from ..utils import log
+
+
+def _with_visibility(points):
+    # The detector marks keypoints below score_threshold as -1; carry that as zero confidence instead of drawing them off-canvas
+    return np.concatenate([points, (points != -1).all(axis=-1, keepdims=True).astype(points.dtype)], axis=-1)
 
 
 class ProportionChangerDWPoseDetector:
@@ -84,20 +90,29 @@ class ProportionChangerDWPoseDetector:
             try:
                 # Use the high-level pose detector call (same as working UniAnimate version)
                 pose = self.dwpose_detector(img, score_threshold=score_threshold)
-                
-                # Convert to POSE_KEYPOINT format using actual canvas dimensions
-                pose_keypoint_frame = dwpose_format_to_pose_keypoint(
-                    pose['bodies']['candidate'], 
-                    pose['faces'], 
-                    pose['hands'], 
-                    width,  # Use actual canvas width for pixel coordinates
-                    height  # Use actual canvas height for pixel coordinates
-                )
-                
-                # Add canvas size info for compatibility
-                pose_keypoint_frame["canvas_width"] = width
-                pose_keypoint_frame["canvas_height"] = height
-                pose_keypoints.append(pose_keypoint_frame)
+                candidate = pose['bodies']['candidate']
+                faces = pose['faces']
+                hands = pose['hands']
+
+                # The detector packs 20 body points per person and stacks all left hands before all right hands
+                num_people = len(faces)
+                people = []
+                for p in range(num_people):
+                    person_frame = dwpose_format_to_pose_keypoint(
+                        _with_visibility(candidate[p * 20:(p + 1) * 20]),
+                        _with_visibility(faces[p:p + 1]),
+                        _with_visibility(hands[[p, num_people + p]]),
+                        width,
+                        height
+                    )
+                    people.extend(person_frame["people"])
+
+                pose_keypoints.append({
+                    "version": "1.0",
+                    "people": people,
+                    "canvas_width": width,
+                    "canvas_height": height
+                })
                 
             except (RuntimeError, ValueError, OSError) as e:
                 print(f"Detection error: {e}")

@@ -68,8 +68,6 @@ class DWposeDetector:
         H, W, C = oriImg.shape
         with torch.no_grad():
             candidate, subset = self.pose_estimation(oriImg)
-            candidate = candidate[0][np.newaxis, :, :]
-            subset = subset[0][np.newaxis, :]
             nums, keys, locs = candidate.shape
             candidate[..., 0] /= float(W)
             candidate[..., 1] /= float(H)
