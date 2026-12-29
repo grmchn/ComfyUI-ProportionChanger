@@ -26,7 +26,7 @@ class ProportionChangerReference:
                 "auto_resize_reference": ("BOOLEAN", {"default": True, "tooltip": "If true, auto-resize/pad reference_pose_keypoint to match pose_keypoint canvas size to avoid aspect mismatch issues."}),
             },
             "optional": {
-                "reference_pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "Reference pose keypoint"}),
+                "reference_pose_keypoint": ("POSE_KEYPOINT", {"tooltip": "Use the first reference frame with a detected person for the whole sequence. If no person is detected, pass the target frames through unchanged."}),
                 "mask": ("MASK", {"tooltip": "Character mask per frame (e.g. SAM3 Track to Mask). Only the person whose keypoints fall inside it is changed and stays at its own position; others pass through. Without a mask, the first person is changed and moved to the reference position."}),
             },
         }
@@ -61,6 +61,11 @@ class ProportionChangerReference:
         ref_data = None
         ref_canvas_width, ref_canvas_height = canvas_width, canvas_height
         if reference_pose_keypoint is not None:
+            # A reference clip can start before the character enters the shot.
+            first_ref = next((frame for frame in reference_pose_keypoint if frame.get("people")), None)
+            if first_ref is None:
+                return (copy.deepcopy(pose_keypoint),)
+            reference_pose_keypoint = [first_ref]
             if auto_resize_reference:
                 try:
                     resizer = PoseKeypointResize()
@@ -92,14 +97,18 @@ class ProportionChangerReference:
             targets.append((i, person_idx))
             batch_pose_data.append(pose_keypoint_to_dwpose_format([{"people": [people[person_idx]]}], canvas_width, canvas_height))
 
+        # A whole clip can have no detections or no overlap with the character mask.
+        if not targets:
+            return (copy.deepcopy(pose_keypoint),)
+
         # Ratios come from the first batch frame; if its torso is incomplete (e.g. a character entering the frame), start from the most frontal one
         torso_sizes = [self._torso_size(pose['bodies']['candidate']) for pose in batch_pose_data]
-        first = 0 if not torso_sizes or torso_sizes[0] > 0 else int(np.argmax(torso_sizes))
+        first = 0 if torso_sizes[0] > 0 else int(np.argmax(torso_sizes))
         order = [first] + [n for n in range(len(batch_pose_data)) if n != first]
         batch_pose_data = [batch_pose_data[n] for n in order]
 
         # With a mask, keep each character at its own neck position instead of moving it onto the reference
-        anchor_neck = batch_pose_data[0]['bodies']['candidate'][1].copy() if masks is not None and batch_pose_data else None
+        anchor_neck = batch_pose_data[0]['bodies']['candidate'][1].copy() if masks is not None else None
 
         # Apply WanVideo-style batch proportion changes with unified ratios
         processed_batch = self.apply_batch_proportion_changes(
